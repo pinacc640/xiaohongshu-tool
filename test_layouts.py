@@ -9,11 +9,11 @@ image_paths = [os.path.join("input", f"test_screenshot_{i+1}.png") for i in rang
 layouts = ["A", "B", "C", "D", "E"]
 for i, layout in enumerate(layouts):
     html = render_cover_html(
-        note_title="三年级下册语文教案全套精编",
-        product_title="部编版语文三年级下册",
+        note_title="笔记标题最多十二字示例",
+        product_title="产品名称示例",
         image_paths=image_paths,
-        tags=["教案", "课件", "新课标", "核心素养", "思政融合", "二次备课"],
-        subtitle="2026新课标版·全套精编｜核心素养四维目标+思政融合+二次备课留白设计",
+        tags=["标签1", "标签2", "标签3", "标签4", "标签5", "标签6"],
+        subtitle="副标题｜说明文字｜关键词概括",
         vol=i + 1,
         cover_layout=layout,
     )

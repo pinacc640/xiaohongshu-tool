@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Environment & config
+.env
+.env.*
+config_local.py
+
+# Sensitive browser profile (login cookies, sessions)
+.xhs_profile/
+.xhs_cookies.json
+
+# Generated output
+output/
+input/*.png
+debug_*.png
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/
+*.swp

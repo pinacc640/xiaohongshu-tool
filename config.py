@@ -8,10 +8,16 @@ import os
 # 文案生成（Gemini，免费配额够用）
 # 获取地址：https://aistudio.google.com/apikey
 # ============================================================
-GEMINI_API_KEYS = [
-    os.environ.get("GEMINI_API_KEY", "AIzaSyCNcs-Ug-Riy982wnAg2iqLk9Z1hGsVwo8"),
-    "AIzaSyDK2kbMePkV95dwur17PED5uu5kDppJeUY",
-]
+# 优先从 config_local.py 读取（本地配置、不入 git）
+try:
+    from config_local import GEMINI_API_KEYS  # type: ignore
+except ImportError:
+    # 回退到环境变量
+    _env_keys = [
+        os.environ.get("GEMINI_API_KEY"),
+        os.environ.get("GEMINI_API_KEY_2"),
+    ]
+    GEMINI_API_KEYS = [k for k in _env_keys if k]
 TEXT_MODEL = "gemini-2.5-flash"
 
 
@@ -61,6 +67,18 @@ POLLINATIONS_MODEL = "gptimage-large"
 # ============================================================
 # 输出配置
 # ============================================================
+
+# ============================================================
+# 文案生成提供者
+# ------------------------------------------------------------
+# "gemini"      → Google Gemini（被中国区封锁时切这个选项）
+# "chatgpt2api" → 本地 chatgpt2api 代理（localhost:3000/v1），
+#                 绕开地理位置限制。需要 chatgpt2api docker 运行中。
+# ============================================================
+TEXT_PROVIDER = os.environ.get("TEXT_PROVIDER", "gemini")  # "gemini" 或 "chatgpt2api"
+
+# chatgpt2api 文案生成用的模型（GPT 系列）
+CHATGPT2API_TEXT_MODEL = os.environ.get("CHATGPT2API_TEXT_MODEL", "gpt-5-3-mini")
 
 NUM_NOTES = 3
 

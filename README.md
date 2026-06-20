@@ -1,154 +1,181 @@
-# 小红书笔记批量制作工具
+# 小红书封面卡片生成工具
 
-一个务实的小红书内容批量生成工具。上传 3 张产品截图 + 产品标题，自动输出 3 张封面图 + 3 份完整文案（标题、正文、10个标签）。
+上传 3 张以上产品截图 + 标题，自动生成 **3 篇接地气文案** + **5 种瑞士国际主义风格的杂志感封面卡片**。
 
-## 工作原理
+文案由 Gemini 多模态 AI 读图生成；封面卡片由 Playwright 在本地渲染 HTML 模板，不调用任何付费图像 API。
 
-```
-输入：3张产品截图 + 产品标题
-        ↓
-  [Gemini 2.5 Flash] → 分析截图，生成3篇不同角度的文案
-  [图像服务链]        → 根据文案标题，生成3张封面图
-        ↓
-输出：3张可下载封面图 + 3份可复制文案（标题/正文/标签）
-```
+---
 
-- **文案生成**：使用 Gemini 2.5 Flash（多模态），能看懂产品截图并写出接地气的种草文案
-- **封面图生成**：多 provider 自动回退链（详见下方"封面图方案选择"）
+## 核心特点
 
-## 封面图方案选择
+- **双 Gemini API key 轮换** — 两个 Google 账户的免费配额轮换调用，单号被限速时自动切到另一个
+- **5 种瑞士排版** — Swiss Grid / Full-bleed Hero / Serif Center / Dark Cinematic / Product Grid，每次生成自动轮换
+- **本地渲染封面** — Playwright + Chromium 渲染 HTML → PNG，不依赖任何付费图像 API
+- **接地气文案** — Prompt 调优过，避免"绝绝子"式油腻表达
+- **Web + CLI 两种模式** — Streamlit 可视化界面 + 命令行
+- **完全开源** — MIT 协议，本地运行，数据不出本机
 
-Gemini 和 GPT-Image 官方 API 的免费 tier 配额均为 0，高质量图需付费。工具实现了**按优先级自动回退**：
-
-| 优先级 | 服务 | 质量 | 花费 | 配置方式 |
-|------|------|------|------|---------|
-| 1 | Gemini 2.5 Flash Image | ★★★★★ | ~$0.04/张 | 需在 AI Studio 升级到 Tier 1（绑卡） |
-| 2 | OpenAI gpt-image-1 | ★★★★★ | ~$0.04/张 | `export OPENAI_API_KEY=sk-...` |
-| 3 | SiliconFlow FLUX.1-dev | ★★★★☆ | **免费（送额度）** | `export SILICONFLOW_API_KEY=sk-...` |
-| 4 | Pollinations gptimage-large | ★★★★ | **完全免费** | 无需任何配置 |
-
-**推荐方案**：注册 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn/account/ak)，新账号送 ¥14 额度（约 700 张 FLUX.1 图），质量接近 Gemini，完全免费。
+---
 
 ## 快速开始
 
-### 1. 安装依赖
+### 1. 克隆 + 安装依赖
 
 ```bash
-cd xhs_tool
+git clone https://github.com/pinacc640/xiaohongshu-tool.git
+cd xiaohongshu-tool
 pip install -r requirements.txt
+playwright install chromium
 ```
 
-### 2. 获取 API Key
+> 第一次会下载 Chromium 内核（约 150 MB），慢一点正常。
 
-前往 [Google AI Studio](https://aistudio.google.com/apikey) 免费获取 API Key。
+### 2. 申请两个 Gemini API key
 
-设置环境变量：
+为了把免费额度翻倍，建议用**两个不同的 Google 账户**各申请一个 key：
+
+- 账户 A：登录 <https://aistudio.google.com/apikey> → 创建 API key
+- 账户 B：换浏览器或隐身窗口登录第二个 Google 账户，重复上一步
+
+### 3. 配置 key
+
+复制模板文件，然后填入你的 key：
 
 ```bash
-export GEMINI_API_KEY="你的API密钥"
+cp config_local.py.example config_local.py
 ```
 
-或者直接编辑 `config.py` 文件填入。
+打开 `config_local.py`，把两个占位字符串换成你的两个 Gemini API key：
 
-### 3. 放入产品截图
-
-将 3 张产品截图放入 `input/` 目录：
-
-```
-xhs_tool/
-└── input/
-    ├── screenshot_1.png
-    ├── screenshot_2.jpg
-    └── screenshot_3.png
+```python
+GEMINI_API_KEYS = [
+    "你的第一个 key",
+    "你的第二个 key",
+]
 ```
 
-支持格式：PNG、JPG、JPEG、WebP、GIF
+> `config_local.py` 已经在 `.gitignore` 中，**不会被推到 GitHub**。永远不要把 key 写在 `config.py` 里。
 
-### 4. 运行
+如果你不想用文件，也可以走环境变量：
 
 ```bash
-python main.py --title "产品名称"
+export GEMINI_API_KEY="key1"
+export GEMINI_API_KEY_2="key2"
 ```
 
-## 命令行参数
-
-| 参数 | 简写 | 说明 | 默认值 |
-|------|------|------|--------|
-| `--title` | `-t` | 产品标题（必填） | - |
-| `--input-dir` | `-i` | 截图输入目录 | `./input` |
-| `--output-dir` | `-o` | 输出目录 | `./output` |
-| `--num` | `-n` | 生成笔记数量 | 3 |
-| `--skip-cover` | - | 跳过封面图生成 | False |
-
-### 示例
+### 4. 启动
 
 ```bash
-# 基本用法
-python main.py -t "Sony WH-1000XM5 降噪耳机"
-
-# 只生成文案，不生成封面图
-python main.py -t "戴森吹风机" --skip-cover
-
-# 指定输入输出目录
-python main.py -t "iPad Pro" -i ./my_screenshots -o ./results
-
-# 生成5篇笔记
-python main.py -t "小米手环8" -n 5
+streamlit run web_app.py
 ```
+
+浏览器打开 <http://localhost:8501>：
+
+1. 输入产品标题
+2. 上传 3 张以上产品截图
+3. 点「生成」→ 得到 3 篇文案 + 5 张封面卡片
+
+---
+
+## 5 种封面卡片排版
+
+每次生成会按顺序输出 5 种布局，避免审美疲劳：
+
+| ID | 风格 | 说明 |
+|----|------|------|
+| **A** | Swiss Grid | 深色大字报，设备框包裹截图 |
+| **B** | Full-bleed Hero | 全屏大图 + 浮层标题 |
+| **C** | Serif Center | 衬线居中，大量留白 |
+| **D** | Dark Cinematic | 深色电影感 |
+| **E** | Product Grid | 网格多截图 |
+
+字体走 Google Fonts CDN（Inter + Noto Sans SC + Noto Serif SC + JetBrains Mono），离线环境会回退到系统字体。
+
+截图自动叠加 IKB 蓝滤镜 + 灰度处理，与背景融合，杂志感更强。
+
+### 测试 5 种排版
+
+不想跑完整流程，先看 5 种排版长啥样：
+
+```bash
+python test_layouts.py
+```
+
+输出在 `output/test_layout_A.png` … `test_layout_E.png`。
+
+---
 
 ## 输出结构
 
-每次运行会在 `output/` 下创建一个带时间戳的子目录：
+每次运行会在 `output/` 下创建带时间戳的子目录：
 
 ```
-output/
-└── 20250511_143022_Sony WH-1000XM/
-    ├── note_1.txt          # 第1篇文案
-    ├── note_2.txt          # 第2篇文案
-    ├── note_3.txt          # 第3篇文案
-    ├── cover_1.png         # 第1张封面图
-    ├── cover_2.png         # 第2张封面图
-    ├── cover_3.png         # 第3张封面图
-    └── summary.json        # 汇总数据（JSON格式，便于程序读取）
+output/20260529_143022_产品名/
+├── note_1.txt        第 1 篇文案（标题 + 正文 + 标签）
+├── note_2.txt        第 2 篇文案
+├── note_3.txt        第 3 篇文案
+├── cover_A.png       A 排版封面
+├── cover_B.png       B 排版封面
+├── cover_C.png       C 排版封面
+├── cover_D.png       D 排版封面
+├── cover_E.png       E 排版封面
+└── summary.json      汇总数据
 ```
 
-### 文案文件示例
-
-```
-📌 标题：这副耳机让我通勤路上终于安静了
-========================================
-
-最近换了新耳机，用了两周来说说真实感受...
-（正文内容）
-
-========================================
-🏷️ 标签：
-#降噪耳机 #通勤好物 #索尼耳机 #WH1000XM5 ...
-```
-
-## 配置说明
-
-编辑 `config.py` 可调整：
-
-- `GEMINI_API_KEY` - API 密钥
-- `TEXT_MODEL` - 文案模型（默认 gemini-2.5-flash）
-- `IMAGE_MODEL` - 图像模型（默认 gemini-2.0-flash-exp）
-- `NUM_NOTES` - 默认生成数量
-- `IMAGE_WIDTH` / `IMAGE_HEIGHT` - 封面图尺寸
+---
 
 ## 文案风格
 
-工具生成的文案风格定位为：
-- 务实、不夸张
-- 像朋友推荐一样自然
-- 有具体使用细节和真实感受
-- 适当口语化但不过度
+提示词调优过的方向：
 
-如需调整风格，编辑 `prompts.py` 中的提示词模板即可。
+- 务实不夸张，不堆砌"绝绝子"这种词
+- 像朋友推荐一样自然
+- 带具体使用细节
+- 适当口语化，但不油腻
+
+---
+
+## 依赖环境
+
+- Python 3.10+
+- google-genai
+- streamlit
+- jinja2
+- playwright（含 Chromium）
+- Pillow
+
+完整版本号见 [`requirements.txt`](./requirements.txt)。
+
+---
 
 ## 注意事项
 
-1. **API 用量**：每次运行会调用约 4 次 API（1次文案 + 3次图像），注意 Google AI Studio 的免费配额
-2. **图像生成**：Gemini 原生图像生成目前是实验性功能，偶尔可能失败，工具会自动尝试 Imagen 备用方案
-3. **网络要求**：需要能访问 Google API 的网络环境
-4. **内容审核**：生成内容仅供参考，发布前请自行检查是否符合平台规范
+- 需要能访问 Google API（Gemini）
+- 双 key 轮换不是无限免费，密集调用还是会撞总额度
+- Playwright 第一次启动需要下载 Chromium（约 150 MB）
+- 生成内容仅供参考，发布前请审核
+- 字体走 Google Fonts CDN，离线环境会回退到系统字体
+
+---
+
+## 项目结构
+
+```
+xhs_tool/
+├── web_app.py          Streamlit Web UI（推荐入口）
+├── card_generator.py   封面卡片渲染（Jinja2 + Playwright）
+├── stock_photos.py     备用素材图获取
+├── prompts.py          Gemini 文案生成提示词
+├── config.py           配置（API keys、模型名、尺寸）
+├── test_layouts.py     5 种排版测试脚本
+├── templates/          HTML 模板（5 种排版）
+├── input/              产品截图输入目录
+├── output/             生成结果输出目录
+└── requirements.txt
+```
+
+---
+
+## License
+
+MIT

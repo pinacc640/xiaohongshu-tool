@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
     GEMINI_API_KEYS,
     TEXT_MODEL,
+    TEXT_PROVIDER,
+    CHATGPT2API_TEXT_MODEL,
     NUM_NOTES,
     GEMINI_IMAGE_MODEL,
     USE_GEMINI_IMAGE,
@@ -44,6 +46,7 @@ from prompts import (
 )
 from card_generator import generate_cover, generate_magazine_cover, generate_detail_pages
 from stock_photos import fetch_stock_image
+import chatgpt2api_client
 
 
 # ============ 页面配置 ============
@@ -121,7 +124,15 @@ st.markdown("""
 _key_index = 0
 
 def get_client():
-    """创建 Gemini API 客户端（多 key 轮换）"""
+    """返回一个 provider 标识，供下游切换调用路径"""
+    if TEXT_PROVIDER == "chatgpt2api":
+        # 检查 chatgpt2api 是否活着
+        ok, msg = chatgpt2api_client.check_api_health()
+        if not ok:
+            st.error(f"❌ chatgpt2api 不可用: {msg}。请确保 Docker 已启动且容器运行中。")
+            return None
+        return "chatgpt2api"
+    # 默认：Gemini
     global _key_index
     if not GEMINI_API_KEYS or not GEMINI_API_KEYS[0]:
         st.error("❌ 请在 config.py 中配置 GEMINI_API_KEYS，或设置环境变量 GEMINI_API_KEY")
@@ -145,31 +156,42 @@ def uploaded_file_to_part(uploaded_file):
 
 
 def generate_copywriting(client, product_title, uploaded_files):
-    """使用 Gemini 生成小红书文案（含自动重试）"""
+    """生成小红书文案（支持 Gemini 和 chatgpt2api）"""
     user_prompt = COPYWRITING_USER_PROMPT.format(
         num_notes=NUM_NOTES,
         product_title=product_title,
     )
 
-    contents = [user_prompt]
-    for uploaded_file in uploaded_files:
-        uploaded_file.seek(0)  # 确保从文件开头读取
-        contents.append(uploaded_file_to_part(uploaded_file))
-
     import time
-    max_retries = 5
+    max_retries = 3
     last_error = None
+
     for attempt in range(max_retries):
         try:
-            response = client.models.generate_content(
-                model=TEXT_MODEL,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=COPYWRITING_SYSTEM_PROMPT,
-                    temperature=0.8,
-                ),
-            )
-            raw_text = response.text.strip()
+            if client == "chatgpt2api":
+                # --- chatgpt2api 路径 ---
+                raw_text = chatgpt2api_client.generate_text(
+                    system_prompt=COPYWRITING_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    uploaded_files=uploaded_files,
+                    model=CHATGPT2API_TEXT_MODEL,
+                )
+            else:
+                # --- Gemini 路径 ---
+                contents = [user_prompt]
+                for uploaded_file in uploaded_files:
+                    uploaded_file.seek(0)
+                    contents.append(uploaded_file_to_part(uploaded_file))
+
+                response = client.models.generate_content(
+                    model=TEXT_MODEL,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=COPYWRITING_SYSTEM_PROMPT,
+                        temperature=0.8,
+                    ),
+                )
+                raw_text = response.text.strip()
             break
         except Exception as e:
             last_error = e
@@ -179,7 +201,7 @@ def generate_copywriting(client, product_title, uploaded_files):
                 print(f"API 繁忙，第 {attempt+1} 次重试，等待 {wait} 秒...")
                 time.sleep(wait)
                 continue
-            raise  # 非限流错误直接抛
+            raise
 
     else:
         raise Exception(f"API 服务不可用，已重试 {max_retries} 次: {last_error}")
@@ -251,9 +273,20 @@ def build_cover_prompt(product_title, note_title):
 
 
 def _try_gemini_image(client, prompt_text):
-    """调用 Gemini 原生图像生成"""
+    """调用 Gemini 原生图像生成（独立 client，不依赖传入的 text client）"""
     try:
-        response = client.models.generate_content(
+        # 如果传入的是 chatgpt2api 标识，自己建一个 Gemini client
+        if client == "chatgpt2api":
+            global _key_index
+            if not GEMINI_API_KEYS or not GEMINI_API_KEYS[0]:
+                return None, None, "没有可用的 Gemini API Key"
+            key = GEMINI_API_KEYS[_key_index % len(GEMINI_API_KEYS)]
+            _key_index += 1
+            gemini_client = genai.Client(api_key=key)
+        else:
+            gemini_client = client
+
+        response = gemini_client.models.generate_content(
             model=GEMINI_IMAGE_MODEL,
             contents=prompt_text,
             config=types.GenerateContentConfig(
@@ -371,11 +404,32 @@ def generate_cover_with_imagen(client, product_title, note_title):
     return None, None
 
 
+def _fallback_magazine_cover(note, product_title, saved_images, note_dir, subtitle, i):
+    """模板封面回退"""
+    stock_b64 = None
+    try:
+        stock_b64 = fetch_stock_image(product_title, timeout=10)
+    except Exception:
+        pass
+    cover_layouts = ["A", "B", "C", "D", "E"]
+    return generate_magazine_cover(
+        note_title=note["title"],
+        product_title=product_title,
+        image_paths=saved_images,
+        output_path=str(note_dir / "cover.png"),
+        tags=note.get("tags", [])[:6],
+        subtitle=subtitle,
+        vol=i + 1,
+        stock_b64=stock_b64,
+        cover_layout=cover_layouts[i % 2],
+    )
+
+
 # ============ 主界面 ============
 def main():
     # 标题
-    st.title("📕 小红书笔记生成 · Guizang 杂志封面")
-    st.markdown("上传产品截图，自动生成种草文案 + **杂志级封面卡片**")
+    st.title("📕 小红书笔记 · Guizang 杂志封面")
+    st.markdown("上传产品截图，自动生成种草文案 + 杂志级详情页。封面由你自由发挥。")
 
     # 侧边栏配置
     with st.sidebar:
@@ -383,20 +437,21 @@ def main():
         st.markdown("---")
         num_notes = st.slider("生成数量", 1, 5, 3)
         skip_cover = st.checkbox("跳过封面图生成", value=False)
+        use_gpt_cover = st.checkbox("🤖 GPT 生成封面", value=True,
+                                     help="勾选后会在下方出现提示词输入框，你自由写提示词调用 chatgpt2api 生成封面")
 
         st.markdown("---")
         st.markdown("**🎨 输出内容（每篇笔记）**")
-        st.markdown("- 🟦 **1 张 Swiss 杂志封面**")
-        st.markdown("  - 2~4 张截图网格排版，各配不同背景纹理")
-        st.markdown("  - 可选 Pexels 图库背景图")
-        st.markdown("- 📄 **5 张详情页图片**（布局轮换）")
+        st.markdown("- 🟦 **1 张封面**" + ("（GPT 生图）" if use_gpt_cover else "（模板拼版）"))
+        st.markdown("- 📄 **5 张详情页图片**（模板排版）")
         st.markdown("- 大字标题 + 满版构图")
 
         st.markdown("---")
         st.markdown("**使用说明：**")
         st.markdown("1. 上传产品截图（至少1张）")
         st.markdown("2. 填写产品标题")
-        st.markdown("3. 点击开始生成按钮")
+        st.markdown("3. 勾选 GPT 封面 → 写你自己的提示词")
+        st.markdown("4. 点击开始生成按钮")
 
     # 主输入区域
     st.subheader("📤 上传产品截图")
@@ -427,6 +482,33 @@ def main():
         )
     with col2:
         generate_btn = st.button("🚀 开始生成")
+
+    # GPT 封面提示词（仅在勾选后显示）
+    if use_gpt_cover:
+        st.markdown("---")
+        st.markdown("**🤖 GPT 封面提示词**（自由写，你想怎么画就怎么画）")
+
+        # 参考图选择
+        ref_options = ["无参考图（文生图）"]
+        if uploaded_files:
+            ref_options += [f"截图 {i+1}: {f.name}" for i, f in enumerate(uploaded_files)]
+        selected_ref = st.selectbox("参考图（可选）", options=ref_options, index=0,
+                                     help='选一张截图做参考则走图生图，选"无参考图"则走文生图')
+        if selected_ref != "无参考图（文生图）" and uploaded_files:
+            ref_idx = int(selected_ref.split(" ")[1].rstrip(":")) - 1
+            st.image(uploaded_files[ref_idx], caption=f"已选参考图: {uploaded_files[ref_idx].name}", width=150)
+            ref_image_bytes = uploaded_files[ref_idx].getvalue()
+        else:
+            ref_image_bytes = None
+
+        gpt_cover_prompt = st.text_area(
+            label="封面提示词",
+            placeholder="例如：一只漂浮在太空里的猫，霓虹灯光，赛博朋克风格",
+            height=80,
+            label_visibility="collapsed",
+            key="gpt_cover_prompt",
+        )
+        st.markdown("---")
 
     # 生成逻辑
     if generate_btn:
@@ -493,34 +575,42 @@ def main():
                 if len(subtitle) == 30:
                     subtitle = subtitle.rstrip("，。；") + "..."
 
-                status_text.text(f"🎨 正在生成笔记 {i+1} 的杂志封面...")
-
-                # 取 stock photo 作为封面背景（异步兜底，失败不影响主流程）
-                stock_b64 = None
-                try:
-                    stock_b64 = fetch_stock_image(product_title, timeout=10)
-                except Exception:
-                    pass
-
+                status_text.text(f"🎨 正在生成笔记 {i+1} 的封面...")
                 cover_path = str(note_dir / "cover.png")
-                cover_layouts = ["A", "B", "C", "D", "E"]
-                cover_result = generate_magazine_cover(
-                    note_title=note["title"],
-                    product_title=product_title,
-                    image_paths=saved_images,  # 传全部截图，模板自动布局
-                    output_path=cover_path,
-                    tags=note.get("tags", [])[:6],
-                    subtitle=subtitle,
-                    vol=i + 1,
-                    stock_b64=stock_b64,
-                    cover_layout=cover_layouts[i % 2],
-                )
 
-                if cover_result:
-                    img_bytes = Path(cover_path).read_bytes()
-                    all_results.append((i, "cover", img_bytes, "image/png", "Guizang Swiss Cover"))
+                if use_gpt_cover and gpt_cover_prompt.strip():
+                    prompt_text = gpt_cover_prompt.strip()
+                    try:
+                        if ref_image_bytes:
+                            images = chatgpt2api_client.edit_image(
+                                image_data=ref_image_bytes,
+                                prompt=prompt_text,
+                                image_filename=f"ref_{i}.png",
+                                n=1,
+                            )
+                        else:
+                            images = chatgpt2api_client.generate_from_prompt(prompt=prompt_text, n=1)
+                    except Exception as e:
+                        st.warning(f"笔记 {i+1} GPT 生图失败: {e}")
+                        images = None
+                    if images and len(images) > 0:
+                        Path(cover_path).write_bytes(images[0])
+                        all_results.append((i, "cover", images[0], "image/png", "GPT Image"))
+                    else:
+                        st.warning(f"笔记 {i+1} GPT 封面失败，改走模板封面")
+                        cr = _fallback_magazine_cover(note, product_title, saved_images, note_dir, subtitle, i)
+                        if cr:
+                            img_bytes = Path(cover_path).read_bytes()
+                            all_results.append((i, "cover", img_bytes, "image/png", "Template (fallback)"))
+                        else:
+                            all_results.append((i, "cover", None, None, None))
                 else:
-                    all_results.append((i, "cover", None, None, None))
+                    cr = _fallback_magazine_cover(note, product_title, saved_images, note_dir, subtitle, i)
+                    if cr:
+                        img_bytes = Path(cover_path).read_bytes()
+                        all_results.append((i, "cover", img_bytes, "image/png", "Guizang Swiss Cover"))
+                    else:
+                        all_results.append((i, "cover", None, None, None))
 
                 done += 1
                 progress = 50 + done * 50 // total
@@ -553,8 +643,24 @@ def main():
         import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
+        # 保存笔记元数据到每个目录（供上传脚本使用）
+        for i, note in enumerate(notes):
+            note_dir = output_dir / f"note_{i+1}"
+            if note_dir.exists():
+                meta = {
+                    "title": note["title"],
+                    "body": note["body"],
+                    "tags": note["tags"],
+                    "product_title": product_title,
+                }
+                (note_dir / "note.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
         status_text.text("🎉 生成完成!")
         progress_bar.progress(100)
+
+        # 保存到 session_state（让发布按钮能持续显示）
+        st.session_state.generated_notes = notes
+        st.session_state.generated_title = product_title
 
         # ============ 展示结果 ============
         st.markdown("---")
@@ -633,6 +739,31 @@ def main():
 
             st.markdown("---")
 
+    # ---- 发布到小红书（session_state 控制显隐，generated_notes 存在时才显示）----
+    if st.session_state.get("generated_notes"):
+        st.markdown("### 📤 上传到小红书")
+        notes_count = len(st.session_state.generated_notes)
+        st.markdown(f"共 {notes_count} 篇笔记已保存到 `output/` 目录")
+
+        col_account, col_preview, col_btn = st.columns([1, 1, 2])
+        with col_account:
+            pub_account = st.selectbox("发布账号", options=["default", "hao2", "hao3"],
+                                        index=0, key="pub_account", label_visibility="collapsed")
+        with col_preview:
+            preview_mode = st.checkbox("👁️ 预览模式", value=True,
+                                        help="勾选：填充表单但不自动发布，你去检查一下再手动发")
+        with col_btn:
+            if st.button("🚀 发布到小红书", use_container_width=True, key="publish_btn"):
+                import subprocess
+                script = str(Path(__file__).parent / "run_publish.py")
+                cmd = f'start cmd /c "python {script} --account {pub_account} & pause"'
+                subprocess.Popen(cmd, shell=True)
+                st.success(f"✅ 已打开发布窗口（账号: {pub_account}），实时查看进度")
+
+        st.markdown("---")
+
 
 if __name__ == "__main__":
+    if "generated_notes" not in st.session_state:
+        st.session_state.generated_notes = None
     main()
